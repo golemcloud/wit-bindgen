@@ -16,7 +16,7 @@ use wit_bindgen_core::abi::{
 use wit_bindgen_core::wit_parser::{
     Alignment, ArchitectureSize, Docs, Enum, Flags, FlagsRepr, Function, FunctionKind, Handle, Int,
     InterfaceId, Package, PackageName, Param, Record, Resolve, Result_, SizeAlign, Tuple, Type,
-    TypeDefKind, TypeId, TypeOwner, Variant, WorldId, WorldKey,
+    TypeDefKind, TypeId, TypeOwner, Variant, WorldId, WorldItem, WorldKey,
 };
 use wit_bindgen_core::{
     AsyncFilterSet, Direction, Files, InterfaceGenerator as _, Ns, Types, WorldGenerator, uwriteln,
@@ -155,6 +155,10 @@ pub struct Opts {
     /// Share named aggregate memory conversions within each generated package.
     #[cfg_attr(feature = "clap", clap(long))]
     pub outline_memory: bool,
+
+    /// Generate context-aware wrappers for async imports named `module#function`.
+    #[cfg_attr(feature = "clap", clap(long))]
+    pub cancellable_imports: Vec<String>,
 }
 
 impl Opts {
@@ -483,6 +487,10 @@ impl Go {
                     TypeDefKind::Tuple(tuple) => {
                         imports.insert(remote_pkg("types"));
                         let count = tuple.types.len();
+                        if count == 0 {
+                            self.need_unit = true;
+                            return "witTypes.Unit".into();
+                        }
                         if count > 16 {
                             todo!(
                                 "tuples can not have a capacity greater than 16: {:?}",
@@ -687,6 +695,9 @@ func wasm_{kind}_read_{snake}(handle int32, item unsafe.Pointer{count}) uint32
 //go:wasmimport {module} [async-lower][{kind}-write-{index}]{func_name}
 func wasm_{kind}_write_{snake}(handle int32, item unsafe.Pointer{count}) uint32
 
+//go:wasmimport {module} [{kind}-cancel-read-{index}]{func_name}
+func wasm_{kind}_cancel_read_{snake}(handle int32) uint32
+
 //go:wasmimport {module} [{kind}-drop-readable-{index}]{func_name}
 func wasm_{kind}_drop_readable_{snake}(handle int32)
 
@@ -702,7 +713,7 @@ var wasm_{kind}_vtable_{snake} = witTypes.{upper_kind}Vtable[{payload}]{{
 	Align: {align},
 	Read: wasm_{kind}_read_{snake},
 	Write: wasm_{kind}_write_{snake},
-	CancelRead: nil,
+	CancelRead: wasm_{kind}_cancel_read_{snake},
 	CancelWrite: nil,
 	DropReadable: wasm_{kind}_drop_readable_{snake},
 	DropWritable: wasm_{kind}_drop_writable_{snake},
@@ -853,7 +864,22 @@ impl WorldGenerator for Go {
     }
 
     fn preprocess(&mut self, resolve: &Resolve, world: WorldId) -> Result<()> {
-        _ = world;
+        let mut root_functions = Vec::new();
+        for (key, item) in &resolve.worlds[world].imports {
+            match item {
+                WorldItem::Interface { id, .. } => self.check_cancellable_names(
+                    resolve,
+                    &resolve.name_world_key(key),
+                    &resolve.interfaces[*id]
+                        .functions
+                        .values()
+                        .collect::<Vec<_>>(),
+                )?,
+                WorldItem::Function(func) => root_functions.push(func),
+                WorldItem::Type { .. } => {}
+            }
+        }
+        self.check_cancellable_names(resolve, "$root", &root_functions)?;
         self.sizes.fill(resolve);
         if self.opts.outline_memory {
             self.type_info.analyze(resolve);
@@ -1144,12 +1170,77 @@ import (
 }
 
 impl Go {
+    fn check_cancellable_names(
+        &self,
+        resolve: &Resolve,
+        module: &str,
+        functions: &[&Function],
+    ) -> Result<()> {
+        let mut names = functions
+            .iter()
+            .map(|func| func_declaration(resolve, func).0)
+            .collect::<BTreeSet<_>>();
+        for func in functions {
+            if self
+                .opts
+                .cancellable_imports
+                .contains(&format!("{module}#{}", func.name))
+            {
+                let name = format!("{}WithContext", func_declaration(resolve, func).0);
+                anyhow::ensure!(
+                    names.insert(name.clone()),
+                    "cancellable import {module}#{} generates {name}, which conflicts with another Go callable; rename the conflicting WIT function",
+                    func.name
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn import(
         &mut self,
         resolve: &Resolve,
         func: &Function,
         interface: Option<&WorldKey>,
     ) -> InterfaceData {
+        let mut data = self.import_function(resolve, func, interface, false);
+        let module = interface
+            .map(|name| resolve.name_world_key(name))
+            .unwrap_or("$root".into());
+        if self
+            .opts
+            .cancellable_imports
+            .contains(&format!("{module}#{}", func.name))
+        {
+            assert!(
+                self.opts.async_.is_async(resolve, interface, func, true),
+                "cancellable import must be async"
+            );
+            data.extend(self.import_function(resolve, func, interface, true));
+        }
+        data
+    }
+
+    fn import_function(
+        &mut self,
+        resolve: &Resolve,
+        func: &Function,
+        interface: Option<&WorldKey>,
+        contextual: bool,
+    ) -> InterfaceData {
+        let mut import_func = func.clone();
+        let mut names = Ns::default();
+        for param in &func.params {
+            names
+                .insert(&escape_go_keyword(param.name.to_lower_camel_case()))
+                .unwrap();
+        }
+        for param in &mut import_func.params {
+            if param.name.to_lower_camel_case() == "runtime" {
+                param.name = names.tmp("runtimeArg");
+            }
+        }
+        let func = &import_func;
         self.visit_futures_and_streams(true, resolve, func, interface);
 
         let async_ = self.opts.async_.is_async(resolve, interface, func, true);
@@ -1163,7 +1254,10 @@ impl Go {
         let sig = resolve.wasm_signature(variant, func);
         let import_name = &func.name;
         let name = func.name.to_snake_case().replace('.', "_");
-        let (camel, has_self) = func_declaration(resolve, func);
+        let (mut camel, has_self) = func_declaration(resolve, func);
+        if contextual {
+            camel.push_str("WithContext");
+        }
 
         let module = match interface {
             Some(name) => resolve.name_world_key(name),
@@ -1185,12 +1279,9 @@ impl Go {
         };
 
         let mut imports = BTreeSet::new();
-        let go_params =
+        let mut go_params =
             self.func_params(resolve, func, interface, true, &mut imports, has_self, "");
-        let go_results = self.func_results(resolve, func, interface, true, &mut imports);
-
-        let raw_name = format!("wasm_import_{name}");
-
+        let mut go_results = self.func_results(resolve, func, interface, true, &mut imports);
         let go_param_names = has_self
             .then(|| "self".to_string())
             .into_iter()
@@ -1201,6 +1292,48 @@ impl Go {
                     .map(|Param { name, .. }| escape_go_keyword(name.to_lower_camel_case())),
             )
             .collect::<Vec<_>>();
+        let mut contextual_names = Ns::default();
+        for name in &go_param_names {
+            contextual_names.insert(name).unwrap();
+        }
+        let call_context = contextual_names.tmp("callContext");
+        let context_err = contextual_names.tmp("contextErr");
+        let context_status = contextual_names.tmp("contextStatus");
+        let mut context_results = Vec::new();
+        if contextual {
+            imports.insert("\"context\"".into());
+            go_params = if go_params.is_empty() {
+                format!("{call_context} context.Context")
+            } else {
+                format!("{call_context} context.Context, {go_params}")
+            };
+            let result_types = match func.result {
+                Some(Type::Id(id)) if matches!(resolve.types[id].kind, TypeDefKind::Tuple(_)) => {
+                    let TypeDefKind::Tuple(tuple) = &resolve.types[id].kind else {
+                        unreachable!()
+                    };
+                    tuple
+                        .types
+                        .iter()
+                        .map(|ty| self.type_name(resolve, *ty, interface, true, &mut imports))
+                        .collect()
+                }
+                Some(_) => vec![go_results.clone()],
+                None => Vec::new(),
+            };
+            context_results = (0..result_types.len())
+                .map(|i| contextual_names.tmp(&format!("contextResult{i}")))
+                .collect();
+            let mut results = result_types
+                .iter()
+                .zip(&context_results)
+                .map(|(ty, name)| format!("{name} {ty}"))
+                .collect::<Vec<_>>();
+            results.push(format!("{context_err} error"));
+            go_results = format!("({})", results.join(", "));
+        }
+
+        let raw_name = format!("wasm_import_{name}");
 
         let mut generator = FunctionGenerator::new(
             self,
@@ -1213,6 +1346,16 @@ impl Go {
             true,
         );
         generator.imports = imports;
+        if contextual {
+            for name in [&call_context, &context_err, &context_status]
+                .into_iter()
+                .chain(context_results.iter())
+            {
+                generator.locals.insert(&name).unwrap();
+            }
+            generator.lifters_name = generator.locals.tmp("lifters");
+            generator.collect_lifters = true;
+        }
 
         let code = if async_ {
             generator.imports.insert(remote_pkg("async"));
@@ -1269,7 +1412,7 @@ impl Go {
                 .collect::<Vec<_>>()
                 .join(", ");
 
-            let lift = if let Some(ty) = func.result {
+            let (lift, cancelled_lift) = if let Some(ty) = func.result {
                 let result = abi::lift_from_memory(
                     resolve,
                     &mut generator,
@@ -1277,35 +1420,98 @@ impl Go {
                     &ty,
                 );
                 let code = mem::take(&mut generator.src);
+                let discarded = generator.locals.tmp("discarded");
+                let dispose = if contextual {
+                    generator.dispose_value(resolve, &discarded, ty)
+                } else {
+                    String::new()
+                };
+                let cancelled_lift = if dispose.is_empty() {
+                    String::new()
+                } else {
+                    format!("{code}\n{discarded} := {result}\n{dispose}")
+                };
+                let suffix = if contextual { ", nil" } else { "" };
                 if let Type::Id(ty) = ty
                     && let TypeDefKind::Tuple(tuple) = &resolve.types[ty].kind
                 {
                     let count = tuple.types.len();
-                    let tuple = generator.locals.tmp("tuple");
+                    if count == 0 {
+                        (
+                            format!(
+                                "{code}\n_ = {result}\nreturn{}",
+                                if contextual { " nil" } else { "" }
+                            ),
+                            cancelled_lift,
+                        )
+                    } else {
+                        let tuple = generator.locals.tmp("tuple");
 
-                    let results = (0..count)
-                        .map(|index| format!("{tuple}.F{index}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                        let results = (0..count)
+                            .map(|index| format!("{tuple}.F{index}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
 
-                    format!(
-                        "{code}
+                        (
+                            format!(
+                                "{code}
 {tuple} := {result}
-return {results}"
-                    )
+return {results}{suffix}"
+                            ),
+                            cancelled_lift,
+                        )
+                    }
                 } else {
-                    format!("{code}\nreturn {result}")
+                    (format!("{code}\nreturn {result}{suffix}"), cancelled_lift)
                 }
             } else {
-                String::new()
+                (
+                    if contextual {
+                        "return nil".into()
+                    } else {
+                        String::new()
+                    },
+                    String::new(),
+                )
             };
 
-            format!(
-                "{lower}
+            if contextual {
+                let lifters_name = &generator.lifters_name;
+                let keep_alive = go_param_names
+                    .iter()
+                    .map(|name| format!("defer runtime.KeepAlive({name})"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let lifters = if generator.lifter_count > 0 {
+                    format!("for _, restore := range {lifters_name} {{ restore() }}")
+                } else {
+                    String::new()
+                };
+                let declaration = if generator.lifter_count > 0 {
+                    format!("var {lifters_name} []func()")
+                } else {
+                    String::new()
+                };
+                format!("if {context_err} = {call_context}.Err(); {context_err} != nil {{ return }}
+{keep_alive}
+{declaration}
+{lower}
+if {context_err} = {call_context}.Err(); {context_err} != nil {{ {lifters}; return }}
+{context_status}, {context_err} := witAsync.SubtaskWaitContext({call_context}, uint32({raw_name}({wasm_params})))
+if {context_err} != nil {{
+    if {context_status} == witAsync.STATUS_START_CANCELLED {{ {lifters} }}
+    if {context_status} == witAsync.STATUS_RETURNED {{ {cancelled_lift} }}
+    return
+}}
+{lift}")
+            } else {
+                format!(
+                    "{lower}
 witAsync.SubtaskWait(uint32({raw_name}({wasm_params})))
 {lift}
 "
-            )
+                )
+            }
         } else {
             abi::call(
                 resolve,
@@ -1351,12 +1557,18 @@ defer {PINNER}.Unpin()
             String::new()
         };
 
-        InterfaceData::from_generator_and_code(
+        let raw_import = if contextual {
+            String::new()
+        } else {
+            format!(
+                "//go:wasmimport {module} {prefix}{import_name}\nfunc {raw_name}({params}) {results}"
+            )
+        };
+        let mut data = InterfaceData::from_generator_and_code(
             generator,
             format!(
                 "
-//go:wasmimport {module} {prefix}{import_name}
-func {raw_name}({params}) {results}
+{raw_import}
 
 func {camel}({go_params}) {go_results} {{
         {pinner}
@@ -1365,7 +1577,11 @@ func {camel}({go_params}) {go_results} {{
 }}
 "
             ),
-        )
+        );
+        if contextual && !go_param_names.is_empty() {
+            data.need_runtime = true;
+        }
+        data
     }
 
     fn export(
@@ -1751,6 +1967,7 @@ struct FunctionGenerator<'a> {
     need_math: bool,
     collect_lifters: bool,
     lifter_count: u32,
+    lifters_name: String,
     return_area_size: ArchitectureSize,
     return_area_align: Alignment,
     imports: BTreeSet<String>,
@@ -1791,6 +2008,7 @@ impl<'a> FunctionGenerator<'a> {
             need_math: false,
             collect_lifters: false,
             lifter_count: 0,
+            lifters_name: "lifters".into(),
             return_area_size: ArchitectureSize::default(),
             return_area_align: Alignment::default(),
             imports: BTreeSet::new(),
@@ -1847,6 +2065,105 @@ impl<'a> FunctionGenerator<'a> {
             MemoryHelperKind::RestoreLower
         } else {
             MemoryHelperKind::Lower
+        }
+    }
+
+    fn dispose_value(&mut self, resolve: &Resolve, value: &str, ty: Type) -> String {
+        let Type::Id(id) = ty else {
+            return String::new();
+        };
+        match &resolve.types[id].kind {
+            TypeDefKind::Type(ty) => self.dispose_value(resolve, value, *ty),
+            TypeDefKind::Handle(Handle::Own(_))
+            | TypeDefKind::Future(_)
+            | TypeDefKind::Stream(_) => format!("({value}).Drop()\n"),
+            TypeDefKind::Record(record) => record
+                .fields
+                .iter()
+                .map(|field| {
+                    self.dispose_value(
+                        resolve,
+                        &format!("({value}).{}", field.name.to_upper_camel_case()),
+                        field.ty,
+                    )
+                })
+                .collect(),
+            TypeDefKind::Tuple(tuple) => tuple
+                .types
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| self.dispose_value(resolve, &format!("({value}).F{i}"), *ty))
+                .collect(),
+            TypeDefKind::List(ty) | TypeDefKind::FixedLengthList(ty, _) => {
+                let item = self.locals.tmp("discardItem");
+                let body = self.dispose_value(resolve, &item, *ty);
+                if body.is_empty() {
+                    body
+                } else {
+                    format!("for _, {item} := range {value} {{\n{body}}}\n")
+                }
+            }
+            TypeDefKind::Map(key, ty) => {
+                let key_name = self.locals.tmp("discardKey");
+                let item = self.locals.tmp("discardItem");
+                let key_body = self.dispose_value(resolve, &key_name, *key);
+                let body = self.dispose_value(resolve, &item, *ty);
+                if key_body.is_empty() && body.is_empty() {
+                    return String::new();
+                }
+                let key_name = if key_body.is_empty() { "_" } else { &key_name };
+                let item = if body.is_empty() { "_" } else { &item };
+                format!("for {key_name}, {item} := range {value} {{\n{key_body}{body}}}\n")
+            }
+            TypeDefKind::Option(ty) => {
+                let body = self.dispose_value(resolve, &format!("({value}).Some()"), *ty);
+                if body.is_empty() {
+                    body
+                } else {
+                    format!("if ({value}).IsSome() {{\n{body}}}\n")
+                }
+            }
+            TypeDefKind::Result(result) => {
+                let mut code = String::new();
+                for (ty, predicate, accessor) in
+                    [(result.ok, "IsOk", "Ok"), (result.err, "IsErr", "Err")]
+                {
+                    if let Some(ty) = ty {
+                        let body =
+                            self.dispose_value(resolve, &format!("({value}).{accessor}()"), ty);
+                        if !body.is_empty() {
+                            code.push_str(&format!("if ({value}).{predicate}() {{\n{body}}}\n"));
+                        }
+                    }
+                }
+                code
+            }
+            TypeDefKind::Variant(variant) => {
+                let mut cases = String::new();
+                for (i, case) in variant.cases.iter().enumerate() {
+                    if let Some(ty) = case.ty {
+                        let body = self.dispose_value(
+                            resolve,
+                            &format!("({value}).{}()", case.name.to_upper_camel_case()),
+                            ty,
+                        );
+                        if !body.is_empty() {
+                            cases.push_str(&format!("case {i}:\n{body}"));
+                        }
+                    }
+                }
+                if cases.is_empty() {
+                    cases
+                } else {
+                    format!("switch ({value}).Tag() {{\n{cases}}}\n")
+                }
+            }
+            TypeDefKind::Handle(Handle::Borrow(_))
+            | TypeDefKind::Flags(_)
+            | TypeDefKind::Enum(_) => String::new(),
+            TypeDefKind::Resource | TypeDefKind::Unknown => {
+                unreachable!("unresolved resource in function result")
+            }
         }
     }
 }
@@ -1988,7 +2305,8 @@ impl Bindgen for FunctionGenerator<'_> {
                 );
                 if kind == MemoryHelperKind::RestoreLower {
                     self.lifter_count += 1;
-                    uwriteln!(self.src, "lifters = append(lifters, {call})");
+                    let lifters = &self.lifters_name;
+                    uwriteln!(self.src, "{lifters} = append({lifters}, {call})");
                 } else {
                     uwriteln!(self.src, "{call}");
                 }
@@ -2340,6 +2658,12 @@ if {value} {{
             }
             Instruction::TupleLift { tuple, .. } => {
                 let count = tuple.types.len();
+                if count == 0 {
+                    self.generator.need_unit = true;
+                    self.imports.insert(remote_pkg("types"));
+                    results.push("witTypes.Unit{}".into());
+                    return;
+                }
                 self.generator.tuples.insert(count);
                 let types = tuple
                     .types
@@ -2742,11 +3066,12 @@ default:
                     self.lifter_count += 1;
                     let resource = self.locals.tmp("resource");
                     let handle = self.locals.tmp("handle");
+                    let lifters = &self.lifters_name;
                     uwriteln!(
                         self.src,
                         "{resource} := {op}
 {handle} := {resource}.TakeHandle()
-lifters = append(lifters, func() {{
+{lifters} = append({lifters}, func() {{
         {resource}.SetHandle({handle})
 }})"
                     );
@@ -3140,6 +3465,13 @@ const (
     fn type_tuple(&mut self, _: TypeId, name: &str, tuple: &Tuple, docs: &Docs) {
         self.imports.insert(remote_pkg("types"));
         let count = tuple.types.len();
+        if count == 0 {
+            self.generator.need_unit = true;
+            let name = name.to_upper_camel_case();
+            let docs = format_docs(docs);
+            uwriteln!(self.src, "{docs}type {name} = witTypes.Unit");
+            return;
+        }
         self.generator.tuples.insert(count);
         let name = name.to_upper_camel_case();
         let docs = format_docs(docs);
