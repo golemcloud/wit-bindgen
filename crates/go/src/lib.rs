@@ -157,6 +157,10 @@ pub struct Opts {
     pub outline_memory: bool,
 
     /// Generate context-aware wrappers for async imports named `module#function`.
+    ///
+    /// The wrappers need the `golemcloud/go-pkg` fork of
+    /// `go.bytecodealliance.org/pkg`: v0.2.3, which the generated `go.mod`
+    /// requires, has no `SubtaskWaitContext`.
     #[cfg_attr(feature = "clap", clap(long))]
     pub cancellable_imports: Vec<String>,
 }
