@@ -44,9 +44,10 @@ impl Blood {
             Some(key) => self.namespaces[&(key.clone(), true)].clone(),
             None => "world".to_string(),
         };
-        let user = match types.strip_prefix("exports.") {
-            Some(path) => format!("user.{path}"),
-            None => "user".to_string(),
+        let user_root = format!("{}user", self.root());
+        let user = match types.strip_prefix(&format!("{}exports.", self.root())) {
+            Some(path) => format!("{user_root}.{path}"),
+            None => user_root.clone(),
         };
         let ret = self.ret(resolve, &types, func)?;
         let tys = func.params.iter().map(|p| p.ty).collect::<Vec<_>>();
@@ -202,7 +203,7 @@ impl Blood {
             entry(
                 "",
                 &format!(
-                    "let cx = golem.Cx.new<user.State>(state)\n\
+                    "let cx = golem.Cx.new<{user_root}.State>(state)\n\
                      try {{ {shim}_run(mut cx, args)? }} catch {{ golem.Cancelled {{ .. }} => () }}\n\
                      golem.Cx.end(move cx)"
                 ),
@@ -212,7 +213,7 @@ impl Blood {
             let early = format!(
                 "return_{}",
                 format!("{user}.{}", func.item_name())
-                    .trim_start_matches("user.")
+                    .trim_start_matches(&format!("{user_root}."))
                     .replace("r#", "")
                     .replace(['.', '-'], "_")
             );
@@ -226,7 +227,7 @@ impl Blood {
             uwriteln_str(
                 out,
                 &format!(
-                    "fn {shim}_run(mut cx: golem.Cx<user.State>, args: u32) {needs} fails {{ golem.Cancelled }} {{\n\
+                    "fn {shim}_run(mut cx: golem.Cx<{user_root}.State>, args: u32) {needs} fails {{ golem.Cancelled }} {{\n\
                      {}    golem.raw.Raw.{shim}_free(args)\n\
                      {}    if golem.Rt.has_returned() != 0 {{ {drop} }} else {{ {early}({pass}) }}\n}}\n",
                     indent(&lift),
@@ -252,7 +253,7 @@ impl Blood {
             entry(
                 " -> u32",
                 &format!(
-                    "let s = std.hot.box_take<user.State>(state)\n\
+                    "let s = std.hot.box_take<{user_root}.State>(state)\n\
                      defer std.hot.box_put(state, move s)\n\
                      {shim}_run(mut s, args)"
                 ),
@@ -260,7 +261,7 @@ impl Blood {
             uwriteln_str(
                 out,
                 &format!(
-                    "fn {shim}_run(mut state: user.State, args: u32) -> u32 {needs} {{\n\
+                    "fn {shim}_run(mut state: {user_root}.State, args: u32) -> u32 {needs} {{\n\
                      {}    golem.raw.Raw.{shim}_free(args)\n\
                      {}    out\n}}\n",
                     indent(&lift),
@@ -274,8 +275,8 @@ impl Blood {
             params.insert(
                 0,
                 match is_async {
-                    true => "mut cx: golem.Cx<user.State>".to_string(),
-                    false => "mut state: user.State".to_string(),
+                    true => format!("mut cx: golem.Cx<{user_root}.State>"),
+                    false => format!("mut state: {user_root}.State"),
                 },
             );
             let fails = match &fails[..] {
@@ -538,12 +539,13 @@ impl Blood {
                 Some(_) => "",
                 None => "@export(\"blood_state\") ",
             };
+            let user_root = format!("{}user", self.root());
             let mut entry = format!(
                 "{header}namespace golem.entry;\n\n\
                  // The state may hold handles, which cannot just be dropped.\n\
-                 fn no_memory(move s: user.State) -> u64 {{ golem.trap(); no_memory(move s) }}\n\
+                 fn no_memory(move s: {user_root}.State) -> u64 {{ golem.trap(); no_memory(move s) }}\n\
                  {export}pub fn state() -> u64 {{\n    \
-                     match std.hot.try_box_new<user.State>(user.State.init()) {{ .Ok(h) => h, .Err(s) => no_memory(move s) }}\n}}\n\n{}",
+                     match std.hot.try_box_new<{user_root}.State>({user_root}.State.init()) {{ .Ok(h) => h, .Err(s) => no_memory(move s) }}\n}}\n\n{}",
                 self.exports.src
             );
             if self.opts.library.is_some() {

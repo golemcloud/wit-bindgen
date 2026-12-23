@@ -349,8 +349,19 @@ impl Blood {
             }
         };
         match export {
-            true => format!("exports.{path}"),
-            false => path,
+            true => format!("{}exports.{path}", self.root()),
+            false if path.starts_with("golem.") => path,
+            false => format!("{}{path}", self.root()),
+        }
+    }
+
+    /// What namespaces start with. Blood lets a package that comes from
+    /// elsewhere only define names below its own, and a library that contains
+    /// the runtime is called `golem`.
+    fn root(&self) -> &'static str {
+        match self.opts.library {
+            Some(_) => "golem.",
+            None => "",
         }
     }
 

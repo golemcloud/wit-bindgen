@@ -32,14 +32,13 @@ ASYNCIFY("stop_unwind") void stop_unwind(void);
 ASYNCIFY("start_rewind") void start_rewind(void *);
 ASYNCIFY("stop_rewind") void stop_rewind(void);
 
-__asm__(".globaltype __stack_pointer, i32\n");
-static inline __attribute__((always_inline)) uint32_t sp_get(void) {
-  uint32_t p;
-  __asm__ volatile("global.get __stack_pointer\nlocal.set %0" : "=r"(p));
-  return p;
-}
-static inline __attribute__((always_inline)) void sp_set(uint32_t p) {
-  __asm__ volatile("local.get %0\nglobal.set __stack_pointer" ::"r"(p));
+// The shadow stack pointer, read and moved in plain C: Blood refuses inline
+// assembly in packages that it downloads.
+//
+// A function without locals has its frame where its caller's stack ends.
+// `optnone` keeps two reads from being merged into one.
+__attribute__((noinline, optnone)) static uint32_t sp_get(void) {
+  return (uint32_t)__builtin_frame_address(0);
 }
 
 // Size of a task's shadow stack, and of the buffer Asyncify saves locals in.
@@ -529,6 +528,24 @@ void rt_sync_exit(void *t) { cur = t; }
 uint32_t rt_is_cancelled(void) { return cur && stopping(cur); }
 uint32_t rt_has_returned(void) { return cur && cur->returned; }
 __attribute__((noinline)) static void enter(void) { cur->body(cur->state, cur->args); }
+
+// Runs the task on its own stack, and returns with the stack of the host.
+//
+// `alloca` subtracts its size from the stack pointer. The subtraction wraps around,
+// so this reaches any address, up or down, that is a multiple of 16. The return
+// restores the pointer from a local, even when `enter` left it at a parked call.
+//
+// The call of `start_rewind` belongs here: Asyncify leaves its callers alone, but
+// would unwind any other function that `enter` returns to.
+static void *volatile moved_to; // only keeps the `alloca` alive
+__attribute__((noinline)) static void run_on_stack(task *t) {
+  if (t->rewinding) start_rewind(t);
+  // The memory there can belong to a parked call, so nothing may write to it.
+  moved_to = __builtin_alloca(sp_get() - t->sp);
+  enter();
+  check_stack();
+}
+
 static int32_t finish(task *t) {
   if (t->writes) return WAIT_ON(t->set);
   waitable_set_drop(t->set);
@@ -537,20 +554,14 @@ static int32_t finish(task *t) {
   return CODE_EXIT;
 }
 __attribute__((noinline)) static int32_t run(task *t) {
-  uint32_t host_sp = sp_get();
   cur = t;
   close_orphans();
   if (t->suspended) {
     t->suspended = false;
     t->rewinding = true;
-    start_rewind(t);
   }
   swap_ctx(&t->ctx);
-  sp_set(t->sp);
-  enter();
-  sp_set(t->sp);
-  check_stack();
-  sp_set(host_sp);
+  run_on_stack(t);
   swap_ctx(&t->ctx);
   cur = NULL;
   if (t->suspended) {

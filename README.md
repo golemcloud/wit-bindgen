@@ -441,7 +441,9 @@ wit-bindgen blood ./wit --world my-world --generate-stubs
 function per export for you to fill in. Leave it out when you regenerate, or it
 overwrites them. `--library SERVICE` generates bindings for a package
 that applications depend on: Blood drops the exports of a dependency, so the
-application exports `golem.entry.dispatch` as `blood_dispatch` itself.
+application exports `golem.entry.dispatch` as `blood_dispatch` itself. All its
+namespaces are then below `golem`, such as `golem.user`, because Blood does not
+let a package from elsewhere define others.
 
 Async functions suspend Blood code with Binaryen's Asyncify pass, so
 `wasm-opt` has to run before the module becomes a component:
