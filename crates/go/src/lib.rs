@@ -868,9 +868,9 @@ impl WorldGenerator for Go {
         let mut root_functions = Vec::new();
         for (key, item) in &resolve.worlds[world].imports {
             match item {
-                WorldItem::Interface { id, .. } => self.check_cancellable_names(
+                WorldItem::Interface { id, .. } => self.check_cancellable_imports(
                     resolve,
-                    &resolve.name_world_key(key),
+                    Some(key),
                     &resolve.interfaces[*id]
                         .functions
                         .values()
@@ -881,7 +881,7 @@ impl WorldGenerator for Go {
                 WorldItem::Type { .. } => {}
             }
         }
-        self.check_cancellable_names(resolve, "$root", &root_functions, &mut unmatched)?;
+        self.check_cancellable_imports(resolve, None, &root_functions, &mut unmatched)?;
         if let Some(name) = unmatched.first() {
             anyhow::bail!("cancellable import {name} matches no import of the world");
         }
@@ -1175,19 +1175,27 @@ import (
 }
 
 impl Go {
-    fn check_cancellable_names(
-        &self,
+    fn check_cancellable_imports(
+        &mut self,
         resolve: &Resolve,
-        module: &str,
+        interface: Option<&WorldKey>,
         functions: &[&Function],
         unmatched: &mut BTreeSet<String>,
     ) -> Result<()> {
+        let module = interface
+            .map(|name| resolve.name_world_key(name))
+            .unwrap_or("$root".into());
         let mut names = functions
             .iter()
             .map(|func| func_declaration(resolve, func).0)
             .collect::<BTreeSet<_>>();
         for func in functions {
             if unmatched.remove(&format!("{module}#{}", func.name)) {
+                anyhow::ensure!(
+                    self.opts.async_.is_async(resolve, interface, func, true),
+                    "cancellable import {module}#{} must be async",
+                    func.name
+                );
                 let name = format!("{}WithContext", func_declaration(resolve, func).0);
                 anyhow::ensure!(
                     names.insert(name.clone()),
@@ -1214,10 +1222,6 @@ impl Go {
             .cancellable_imports
             .contains(&format!("{module}#{}", func.name))
         {
-            assert!(
-                self.opts.async_.is_async(resolve, interface, func, true),
-                "cancellable import must be async"
-            );
             data.extend(self.import_function(resolve, func, interface, true));
         }
         data
@@ -4030,6 +4034,22 @@ mod tests {
             assert_eq!(
                 error.to_string(),
                 format!("cancellable import {name} matches no import of the world")
+            );
+        }
+    }
+
+    #[test]
+    fn cancellable_import_must_be_async() {
+        let wit = "
+            package test:cancel;
+            interface api { fetch: func(); }
+            world runner { import api; import root: func(); }
+        ";
+        for name in ["test:cancel/api#fetch", "$root#root"] {
+            let error = try_generate(wit, &[name]).err().unwrap();
+            assert_eq!(
+                error.to_string(),
+                format!("cancellable import {name} must be async")
             );
         }
     }
