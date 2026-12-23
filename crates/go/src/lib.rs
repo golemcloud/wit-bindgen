@@ -3896,3 +3896,113 @@ struct FutureStreamDedup {
     pkg_name: String,
     mangled_name: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Generates bindings for the only world in `wit`.
+    fn try_generate(wit: &str, cancellable_imports: &[&str]) -> Result<Files> {
+        let mut resolve = Resolve::default();
+        let pkg = resolve.push_str("test.wit", wit).unwrap();
+        let world = resolve.select_world(&[pkg], None).unwrap();
+        let mut files = Files::default();
+        Opts {
+            format: Format::False,
+            cancellable_imports: cancellable_imports.iter().map(|s| s.to_string()).collect(),
+            ..Opts::default()
+        }
+        .build()
+        .generate(&mut resolve, world, &mut files)?;
+        Ok(files)
+    }
+
+    /// Returns the bindings of the package for `test:cancel/api`.
+    fn generate_api(wit: &str, cancellable_imports: &[&str]) -> String {
+        let files = try_generate(wit, cancellable_imports).unwrap();
+        let (_, contents) = files
+            .iter()
+            .find(|(name, _)| *name == "test_cancel_api/wit_bindings.go")
+            .unwrap();
+        String::from_utf8(contents.to_vec()).unwrap()
+    }
+
+    /// Returns the contents of the braces which follow the only occurrence of
+    /// `header` in `code`.
+    fn block<'a>(code: &'a str, header: &str) -> &'a str {
+        assert_eq!(code.matches(header).count(), 1, "`{header}` in:\n{code}");
+        let rest = &code[code.find(header).unwrap() + header.len()..];
+        let start = rest.find('{').unwrap() + 1;
+        let mut depth = 1;
+        for (index, c) in rest[start..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return &rest[start..][..index];
+            }
+        }
+        panic!("unbalanced braces after `{header}`");
+    }
+
+    const OWNED_HANDLES: &str = "
+        package test:cancel;
+        interface api {
+            resource thing;
+            record things { one: own<thing>, many: list<own<thing>>, maybe: option<own<thing>> }
+            exchange: async func(input: own<thing>) -> things;
+            other: async func(input: own<thing>) -> things;
+        }
+        world runner { import api; }
+    ";
+
+    #[test]
+    fn cancelled_import_restores_inputs_only_if_the_call_never_started() {
+        let code = generate_api(OWNED_HANDLES, &["test:cancel/api#exchange"]);
+        let wrapper = block(&code, "func ExchangeWithContext(");
+        let (before_call, after_call) = wrapper.split_once("SubtaskWaitContext(").unwrap();
+
+        assert!(before_call.contains("resource.SetHandle(handle)"));
+        // The context can end after lowering and before the call.
+        assert_eq!(before_call.matches("restore()").count(), 1);
+
+        let start_cancelled = block(
+            after_call,
+            "if contextStatus == witAsync.STATUS_START_CANCELLED",
+        );
+        assert_eq!(start_cancelled.matches("restore()").count(), 1);
+        assert_eq!(after_call.matches("restore()").count(), 1);
+    }
+
+    #[test]
+    fn cancelled_import_disposes_results_only_if_the_call_returned() {
+        let code = generate_api(OWNED_HANDLES, &["test:cancel/api#exchange"]);
+        let wrapper = block(&code, "func ExchangeWithContext(");
+
+        let returned = block(wrapper, "if contextStatus == witAsync.STATUS_RETURNED");
+        for dropped in [
+            "((discarded).One).Drop()",
+            "(discardItem).Drop()",
+            "(((discarded).Maybe).Some()).Drop()",
+        ] {
+            assert!(returned.contains(dropped), "`{dropped}` in:\n{returned}");
+        }
+        assert_eq!(returned.matches(".Drop()").count(), 3);
+        assert_eq!(wrapper.matches(".Drop()").count(), 3);
+    }
+
+    #[test]
+    fn only_named_imports_get_a_context_wrapper() {
+        let code = generate_api(OWNED_HANDLES, &["test:cancel/api#exchange"]);
+        assert!(code.contains("func Exchange(input *Thing) Things"));
+        assert!(code.contains("func ExchangeWithContext("));
+        assert!(code.contains("func Other(input *Thing) Things"));
+        assert_eq!(code.matches("WithContext(").count(), 1);
+
+        let code = generate_api(OWNED_HANDLES, &[]);
+        assert!(!code.contains("WithContext("));
+        assert!(!code.contains("SubtaskWaitContext"));
+    }
+}
