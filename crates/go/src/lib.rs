@@ -864,6 +864,7 @@ impl WorldGenerator for Go {
     }
 
     fn preprocess(&mut self, resolve: &Resolve, world: WorldId) -> Result<()> {
+        let mut unmatched = self.opts.cancellable_imports.iter().cloned().collect();
         let mut root_functions = Vec::new();
         for (key, item) in &resolve.worlds[world].imports {
             match item {
@@ -874,12 +875,16 @@ impl WorldGenerator for Go {
                         .functions
                         .values()
                         .collect::<Vec<_>>(),
+                    &mut unmatched,
                 )?,
                 WorldItem::Function(func) => root_functions.push(func),
                 WorldItem::Type { .. } => {}
             }
         }
-        self.check_cancellable_names(resolve, "$root", &root_functions)?;
+        self.check_cancellable_names(resolve, "$root", &root_functions, &mut unmatched)?;
+        if let Some(name) = unmatched.first() {
+            anyhow::bail!("cancellable import {name} matches no import of the world");
+        }
         self.sizes.fill(resolve);
         if self.opts.outline_memory {
             self.type_info.analyze(resolve);
@@ -1175,17 +1180,14 @@ impl Go {
         resolve: &Resolve,
         module: &str,
         functions: &[&Function],
+        unmatched: &mut BTreeSet<String>,
     ) -> Result<()> {
         let mut names = functions
             .iter()
             .map(|func| func_declaration(resolve, func).0)
             .collect::<BTreeSet<_>>();
         for func in functions {
-            if self
-                .opts
-                .cancellable_imports
-                .contains(&format!("{module}#{}", func.name))
-            {
+            if unmatched.remove(&format!("{module}#{}", func.name)) {
                 let name = format!("{}WithContext", func_declaration(resolve, func).0);
                 anyhow::ensure!(
                     names.insert(name.clone()),
@@ -4004,5 +4006,31 @@ mod tests {
         let code = generate_api(OWNED_HANDLES, &[]);
         assert!(!code.contains("WithContext("));
         assert!(!code.contains("SubtaskWaitContext"));
+    }
+
+    #[test]
+    fn cancellable_import_must_name_an_import() {
+        let wit = "
+            package test:cancel;
+            interface api { fetch: async func(); }
+            interface exported { fetch: async func(); }
+            world runner { import api; import root: async func(); export exported; }
+        ";
+        try_generate(wit, &["test:cancel/api#fetch", "$root#root"]).unwrap();
+
+        for name in [
+            "test:cancel/api#fetsh",
+            "test:cancel/api@1.0.0#fetch",
+            "test:cancel/exported#fetch",
+            "root",
+        ] {
+            let error = try_generate(wit, &["test:cancel/api#fetch", name])
+                .err()
+                .unwrap_or_else(|| panic!("`{name}` was accepted"));
+            assert_eq!(
+                error.to_string(),
+                format!("cancellable import {name} matches no import of the world")
+            );
+        }
     }
 }
