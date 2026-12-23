@@ -1,0 +1,9 @@
+namespace user.r#test.records.to_test;
+
+pub fn multiple_results(mut state: user.State) -> (u8, u16) needs { golem.Api } { (4, 5) }
+pub fn swap_tuple(mut state: user.State, a: (u8, u32)) -> (u32, u8) needs { golem.Api } { (a.1, a.0) }
+pub fn roundtrip_flags1(mut state: user.State, a: exports.r#test.records.to_test.F1) -> exports.r#test.records.to_test.F1 needs { golem.Api } { a }
+pub fn roundtrip_flags2(mut state: user.State, a: exports.r#test.records.to_test.F2) -> exports.r#test.records.to_test.F2 needs { golem.Api } { a }
+pub fn roundtrip_flags3(mut state: user.State, a: exports.r#test.records.to_test.Flag8, b: exports.r#test.records.to_test.Flag16, c: exports.r#test.records.to_test.Flag32) -> (exports.r#test.records.to_test.Flag8, exports.r#test.records.to_test.Flag16, exports.r#test.records.to_test.Flag32) needs { golem.Api } { (a, b, c) }
+pub fn roundtrip_record1(mut state: user.State, a: exports.r#test.records.to_test.R1) -> exports.r#test.records.to_test.R1 needs { golem.Api } { exports.r#test.records.to_test.R1 { a: a.a, b: a.b } }
+pub fn tuple1(mut state: user.State, a: u8) -> u8 needs { golem.Api } { a }

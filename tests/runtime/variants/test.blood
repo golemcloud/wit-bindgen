@@ -1,0 +1,23 @@
+namespace user.r#test.variants.to_test;
+
+pub fn roundtrip_option(mut state: user.State, a: Option<f32>) -> Option<u8> needs { golem.Api } {
+    match a { .Some(x) => .Some(x.to_u8()), .None => .None }
+}
+pub fn roundtrip_result(mut state: user.State, a: Result<u32, f32>) -> f64 needs { golem.Api } fails { exports.r#test.variants.to_test.U8Failed } {
+    match a {
+        .Ok(x) => x.to_f64(),
+        .Err(x) => fail exports.r#test.variants.to_test.U8Failed { value: x.to_u8() },
+    }
+}
+pub fn roundtrip_enum(mut state: user.State, a: exports.r#test.variants.to_test.E1) -> exports.r#test.variants.to_test.E1 needs { golem.Api } { a }
+pub fn invert_bool(mut state: user.State, a: bool) -> bool needs { golem.Api } { !a }
+pub fn variant_casts(
+    mut state: user.State,
+    a: (exports.r#test.variants.to_test.C1, exports.r#test.variants.to_test.C2, exports.r#test.variants.to_test.C3, exports.r#test.variants.to_test.C4, exports.r#test.variants.to_test.C5, exports.r#test.variants.to_test.C6),
+) -> (exports.r#test.variants.to_test.C1, exports.r#test.variants.to_test.C2, exports.r#test.variants.to_test.C3, exports.r#test.variants.to_test.C4, exports.r#test.variants.to_test.C5, exports.r#test.variants.to_test.C6) needs { golem.Api } { a.clone() }
+pub fn variant_zeros(
+    mut state: user.State,
+    a: (exports.r#test.variants.to_test.Z1, exports.r#test.variants.to_test.Z2, exports.r#test.variants.to_test.Z3, exports.r#test.variants.to_test.Z4),
+) -> (exports.r#test.variants.to_test.Z1, exports.r#test.variants.to_test.Z2, exports.r#test.variants.to_test.Z3, exports.r#test.variants.to_test.Z4) needs { golem.Api } { a.clone() }
+pub fn variant_typedefs(mut state: user.State, a: Option<u32>, b: bool, c: Result<u32, ()>) needs { golem.Api } {}
+pub fn variant_enums(mut state: user.State, a: bool, b: Result<(), ()>, c: exports.r#test.variants.to_test.MyErrno) -> (bool, Result<(), ()>, exports.r#test.variants.to_test.MyErrno) needs { golem.Api } { (a, b.clone(), c) }

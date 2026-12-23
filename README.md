@@ -428,6 +428,39 @@ To avoid touching the files during regeneration (including `moon.pkg.json` or `m
 
 /!\ MoonBit is still evolving, so please check out the [Weekly Updates](https://www.moonbitlang.com/weekly-updates/) for any breaking changes or deprecations.
 
+### Guest: Blood
+
+The generator supports [Blood](https://blood-lang.org) 0.0.19. It writes Blood
+sources to `src`, and a small C runtime with one shim per function to `c`:
+
+```sh
+wit-bindgen blood ./wit --world my-world --generate-stubs
+```
+
+`--generate-stubs` also writes `package.blood` and a `user` namespace with one
+function per export for you to fill in. Leave it out when you regenerate, or it
+overwrites them. `--library SERVICE` generates bindings for a package
+that applications depend on: Blood drops the exports of a dependency, so the
+application exports `golem.entry.dispatch` as `blood_dispatch` itself.
+
+Async functions suspend Blood code with Binaryen's Asyncify pass, so
+`wasm-opt` has to run before the module becomes a component:
+
+```sh
+blood build component --target wasm32-unknown-unknown --emit cdylib -o core.wasm
+wasm-opt core.wasm --all-features --asyncify --pass-arg=asyncify-imports@none.none -O2 -o async.wasm
+wasm-tools component embed wit --world my-world async.wasm -o embedded.wasm
+wasm-tools component new embedded.wasm -o component.wasm
+```
+
+Resources, running calls, streams and futures are `linear` types: release them
+with `defer X.close(move x)`. An async function `fetch` waits for its result,
+and `fetch_start` returns a call that runs in the background.
+
+Not supported yet: exported resources, `error-context`, fixed-length lists,
+flags with more than 32 members, and `map` with `char` keys or with handles in
+its values.
+
 ### Guest: Other Languages
 
 A (non-exhaustive) list of other languages known to support components are:

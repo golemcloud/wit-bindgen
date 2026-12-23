@@ -64,6 +64,15 @@ enum Opt {
         args: Common,
     },
 
+    /// Generates bindings for Blood guest modules.
+    #[cfg(feature = "blood")]
+    Blood {
+        #[clap(flatten)]
+        opts: wit_bindgen_blood::Opts,
+        #[clap(flatten)]
+        args: Common,
+    },
+
     /// Generates bindings for C# guest modules.
     #[cfg(feature = "csharp")]
     #[command(alias = "c-sharp")]
@@ -148,6 +157,8 @@ fn main() -> Result<()> {
         Opt::Rust { opts, args } => (Box::new(opts.build()) as Box<dyn WorldGenerator>, args),
         #[cfg(feature = "go")]
         Opt::Go { opts, args } => (opts.build(), args),
+        #[cfg(feature = "blood")]
+        Opt::Blood { opts, args } => (opts.build(), args),
         #[cfg(feature = "csharp")]
         Opt::Csharp { opts, args } => (opts.build(), args),
         Opt::Test { opts } => return opts.run(std::env::args_os().nth(0).unwrap().as_ref()),

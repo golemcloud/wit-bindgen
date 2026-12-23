@@ -1,0 +1,7 @@
+Package {
+    name: "component"
+    ffi: Ffi {
+        symbols: ["blood_*", "rt_*", "wit_*"]
+        common: Link { c_sources: ["c/rt.c", "c/shims.c"], include_dirs: ["c", "c/libc"] }
+    }
+}

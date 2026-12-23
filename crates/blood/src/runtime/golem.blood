@@ -1,0 +1,173 @@
+/// Runtime shared by all generated bindings: waiting, cancellation, agent state.
+namespace golem;
+// A component has one thread, so code that Blood keeps from running in parallel may
+// use these services: `shareable` lets a layer of a shareable service need them.
+shareable extern service Rt {
+    fn wait(ops: [u32]) -> u32 = "rt_wait";
+    fn wait_first(ops: [u32], want: u32) -> u32 = "rt_wait_first";
+    fn busy(op: u32) -> u32 = "rt_busy";
+    fn alloc(n: u32) -> u32 = "rt_alloc";
+    fn free(p: u32, n: u32) = "rt_free";
+    fn block(n: u32) -> u32 = "rt_block";
+    fn block_free(p: u32) = "rt_block_free";
+    fn load(p: u32, mut bytes: [u8]) = "rt_load";
+    fn store(p: u32, bytes: [u8]) = "rt_store";
+    // Values in the component model's memory layout.
+    fn get_u8(p: u32) -> u8 = "rt_get_u8";
+    fn set_u8(p: u32, v: u8) = "rt_set_u8";
+    fn get_u16(p: u32) -> u16 = "rt_get_u16";
+    fn set_u16(p: u32, v: u16) = "rt_set_u16";
+    fn get_u32(p: u32) -> u32 = "rt_get_u32";
+    fn set_u32(p: u32, v: u32) = "rt_set_u32";
+    fn get_u64(p: u32) -> u64 = "rt_get_u64";
+    fn set_u64(p: u32, v: u64) = "rt_set_u64";
+    fn get_i8(p: u32) -> i8 = "rt_get_i8";
+    fn set_i8(p: u32, v: i8) = "rt_set_i8";
+    fn get_i16(p: u32) -> i16 = "rt_get_i16";
+    fn set_i16(p: u32, v: i16) = "rt_set_i16";
+    fn get_i32(p: u32) -> i32 = "rt_get_i32";
+    fn set_i32(p: u32, v: i32) = "rt_set_i32";
+    fn get_i64(p: u32) -> i64 = "rt_get_i64";
+    fn set_i64(p: u32, v: i64) = "rt_set_i64";
+    fn get_f32(p: u32) -> f32 = "rt_get_f32";
+    fn set_f32(p: u32, v: f32) = "rt_set_f32";
+    fn get_f64(p: u32) -> f64 = "rt_get_f64";
+    fn set_f64(p: u32, v: f64) = "rt_set_f64";
+    fn call_out(op: u32) -> u32 = "rt_call_out";
+    fn call_close(op: u32, taken: u32) = "rt_call_close";
+    fn read_arm(op: u32, max: u32) = "rt_read_arm";
+    fn read_left(op: u32) -> u32 = "rt_read_left";
+    fn read_item(op: u32) -> u32 = "rt_read_item";
+    fn read_items(op: u32) -> u32 = "rt_read_items";
+    fn read_close(op: u32) = "rt_read_close";
+    fn read_whole(op: u32) -> u32 = "rt_read_whole";
+    fn read_release(op: u32) -> u32 = "rt_read_release";
+    fn item_free(op: u32, item: u32) = "rt_item_free";
+    fn ended(op: u32) -> u32 = "rt_ended";
+    fn write_reserve(op: u32, n: u32) -> u32 = "rt_write_reserve";
+    fn write_arm(op: u32) = "rt_write_arm";
+    fn write_sent(op: u32) -> u32 = "rt_write_sent";
+    fn write_flush(op: u32) = "rt_write_flush";
+    fn write_background(op: u32) = "rt_write_background";
+    fn write_close(op: u32) = "rt_write_close";
+    fn state_flag(on: u32) = "rt_state_flag";
+    fn note() -> u32 = "rt_note";
+    fn set_note(n: u32) = "rt_set_note";
+    fn has_returned() -> u32 = "rt_has_returned";
+    fn is_cancelled() -> u32 = "rt_is_cancelled";
+    fn live_tasks() -> u32 = "rt_live_tasks";
+    fn live_ops() -> u32 = "rt_live_ops";
+    fn block_enter() = "rt_block_enter";
+    fn block_exit() = "rt_block_exit";
+//#clock
+    fn shield_enter(grace_ms: u64) = "rt_shield_enter";
+    fn shield_exit() = "rt_shield_exit";
+//#end
+}
+
+/// The invocation was cancelled while it was waiting.
+pub struct Cancelled {}
+
+/// Something `Io.any` can wait for: a call, stream or future that owns it lends
+/// it out as a view. It is linear so that it cannot be cloned, and the borrow
+/// checker then keeps its owner from being closed while the view is in use.
+pub linear struct Op { priv id: u32 }
+pub fn Op.of(id: u32) -> Op { Op { id } }
+pub fn Op.id(o: Op) -> u32 { o.id }
+pub fn Op.into_id(move o: Op) -> u32 { let Op { id } = move o; id }
+/// Marks the owner as changed, which Blood demands of a `mut` parameter.
+pub fn Op.touch(mut o: Op) { o.id = o.id }
+
+/// Permission to wait. Only async exports have one.
+pub linear struct Io { priv ok: bool }
+
+/// The context of one invocation: permission to wait, and the agent's state.
+pub linear struct Cx<S> { priv h: u64, pub io: Io }
+pub fn Cx.new<S: ?Discard>(h: u64) -> Cx<S> { Cx<S> { h, io: Io { ok: true } } }
+pub fn Cx.end<S: ?Discard>(move cx: Cx<S>) {
+    let Cx { io, .. } = move cx
+    let Io { .. } = move io
+}
+
+pub fn Io.wait(mut io: Io, op: Op) needs { Rt } fails { Cancelled } {
+    io.ok = true
+    if Rt.wait([op.id]) != 0 { fail Cancelled {} }
+}
+/// Waits until `op` is ready. The operations in `others` make progress in the
+/// meantime, for a host that delivers all results in a fixed order.
+pub fn Io.wait_with(mut io: Io, op: Op, others: [view Op]) needs { Rt } fails { Cancelled } {
+    io.ok = true
+    let ids: Vec<u32> = [op.id]
+    for o in others { ids.push(o.id) }
+    if Rt.wait_first(ids, 1) != 0 { fail Cancelled {} }
+}
+/// Whether an operation still runs, in a place that could wait for it.
+pub fn Op.is_busy(o: Op) -> bool needs { Rt } { Rt.busy(o.id) != 0 }
+/// Waits until one of `ops` is ready and returns its index. The others keep
+/// running.
+pub fn Io.any(mut io: Io, ops: [view Op]) -> u64 needs { Rt } fails { Cancelled } {
+    io.ok = true
+    let ids: Vec<u32> = []
+    for o in ops { ids.push(o.id) }
+    let i = Rt.wait(ids)
+    if i == 0xFFFFFFFF { fail Cancelled {} }
+    i.to_u64()
+}
+//#clock
+/// Runs `f` to its end even when the invocation is cancelled, for at most
+/// `grace_ms` after the cancellation.
+pub fn Io.shield<R: ?Discard>(mut io: Io, grace_ms: u64, f: (mut Io) -> R from {} fails E) -> R needs { Rt } fails E {
+    Rt.shield_enter(grace_ms)
+    defer Rt.shield_exit()
+    f(mut io)?
+}
+//#end
+
+/// Runs `f` with permission to wait, in places that have none. Its waits stop
+/// the whole agent: no async invocation runs in the meantime, and a call that
+/// ends up at one of them therefore never returns. Only a sync export can still be
+/// called, by another component. It sees the agent's state as it is, and traps
+/// when `f` runs inside `with_state`. In a sync export `blocking` itself traps.
+pub fn blocking<R: ?Discard>(f: (mut Io) -> R from {} fails E) -> R needs { Rt } fails E {
+    Rt.block_enter()
+    defer Rt.block_exit()
+    let io = Io { ok: true }
+    defer { let Io { .. } = move io }
+    f(mut io)?
+}
+
+/// Gives `f` the agent's state. Waiting inside `f` does not compile, because
+/// another invocation could then see the state half changed.
+pub fn Cx.with_state<S: std.Storable + ?Discard, R: ?Discard>(mut cx: Cx<S>, f: (mut S) -> R from { f } fails E) -> R needs { Rt } fails E {
+    let s = std.hot.box_take<S>(cx.h)
+    defer std.hot.box_put(cx.h, move s)
+    Rt.state_flag(1)
+    defer Rt.state_flag(0)
+    f(mut s)?
+}
+/// `with_state` that also moves a handle in, which a closure cannot capture.
+pub fn Cx.give_state<S: std.Storable + ?Discard, A: ?Discard, R: ?Discard>(mut cx: Cx<S>, move a: A, f: (mut S, move A) -> R from { a } fails E) -> R needs { Rt } fails E {
+    let s = std.hot.box_take<S>(cx.h)
+    defer std.hot.box_put(cx.h, move s)
+    Rt.state_flag(1)
+    defer Rt.state_flag(0)
+    f(mut s, move a)?
+}
+
+/// Ends the instance. In a function of its own, so that callers may still hold
+/// handles.
+pub fn trap() { assert false }
+
+pub fn lift_str(p: u32) -> str needs { Rt } {
+    let bytes = Vec.filled(Rt.get_u32(p + 4).to_u64(), 0u8)
+    Rt.load(Rt.get_u32(p), mut bytes[..])
+    std.text.from_utf8_lossy(bytes)
+}
+pub fn lower_str(p: u32, s: str) needs { Rt } {
+    let b = std.bytes.of_str(s)
+    let n = b.len().to_u32()
+    let to = Rt.alloc(n)
+    Rt.store(to, b)
+    Rt.set_u32(p, to)
+    Rt.set_u32(p + 4, n)
+}

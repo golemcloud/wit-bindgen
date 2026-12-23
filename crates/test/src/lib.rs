@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use wasm_encoder::{Encode, Section};
 use wit_component::{ComponentEncoder, StringEncoding};
 
+mod blood;
 mod c;
 mod config;
 mod cpp;
@@ -232,6 +233,7 @@ enum Language {
     Csharp,
     MoonBit,
     Go,
+    Blood,
     Custom(custom::Language),
 }
 
@@ -454,6 +456,7 @@ impl Runner {
             "cs" => Language::Csharp,
             "mbt" => Language::MoonBit,
             "go" => Language::Go,
+            "blood" => Language::Blood,
             other => Language::Custom(custom::Language::lookup(self, other)?),
         };
 
@@ -1355,6 +1358,7 @@ impl Language {
         Language::Csharp,
         Language::MoonBit,
         Language::Go,
+        Language::Blood,
     ];
 
     fn obj(&self) -> &dyn LanguageMethods {
@@ -1366,6 +1370,7 @@ impl Language {
             Language::Csharp => &csharp::Csharp,
             Language::MoonBit => &moonbit::MoonBit,
             Language::Go => &go::Go,
+            Language::Blood => &blood::Blood,
             Language::Custom(custom) => custom,
         }
     }

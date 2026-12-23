@@ -24,6 +24,7 @@ const CRATES_TO_PUBLISH: &[&str] = &[
     "wit-bindgen-csharp",
     "wit-bindgen-markdown",
     "wit-bindgen-moonbit",
+    "wit-bindgen-blood",
     "wit-bindgen-go",
     "wit-bindgen-rust-macro",
     "wit-bindgen-rt",

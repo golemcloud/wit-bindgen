@@ -1,0 +1,27 @@
+namespace user;
+
+pub struct State {}
+pub fn State.init() -> State { State {} }
+
+pub fn run(mut state: user.State) needs { golem.Api } {
+    let (a, b) = r#test.records.to_test.multiple_results()
+    assert a == 4 && b == 5
+    let (a, b) = r#test.records.to_test.swap_tuple((1, 2))
+    assert a == 2 && b == 1
+
+    let both = r#test.records.to_test.F1.A.with(r#test.records.to_test.F1.B)
+    assert r#test.records.to_test.roundtrip_flags1(r#test.records.to_test.F1.A).bits == 1
+    assert r#test.records.to_test.roundtrip_flags1(both).has(r#test.records.to_test.F1.B)
+    assert r#test.records.to_test.roundtrip_flags2(r#test.records.to_test.F2.E).bits == 4
+
+    let (x, y, z) = r#test.records.to_test.roundtrip_flags3(
+        r#test.records.to_test.Flag8.B7,
+        r#test.records.to_test.Flag16.B15,
+        r#test.records.to_test.Flag32.B31,
+    )
+    assert x.bits == 0x80 && y.bits == 0x8000 && z.bits == 0x80000000
+
+    let r = r#test.records.to_test.roundtrip_record1(r#test.records.to_test.R1 { a: 8, b: both })
+    assert r.a == 8 && r.b.bits == 3
+    assert r#test.records.to_test.tuple1(1) == 1
+}

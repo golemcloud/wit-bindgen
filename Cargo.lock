@@ -1371,6 +1371,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wit-bindgen-blood"
+version = "0.59.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "heck",
+ "wit-bindgen-core",
+]
+
+[[package]]
 name = "wit-bindgen-c"
 version = "0.59.0"
 dependencies = [
@@ -1392,6 +1402,7 @@ dependencies = [
  "clap",
  "env_logger",
  "wasm-encoder 0.253.0",
+ "wit-bindgen-blood",
  "wit-bindgen-c",
  "wit-bindgen-core",
  "wit-bindgen-cpp",

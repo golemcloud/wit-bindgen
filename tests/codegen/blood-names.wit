@@ -1,0 +1,52 @@
+package a:blood-names;
+
+// Parameters that are named like temporaries in generated Blood code, and types
+// and functions that are named like the error type of `result<_, string>`.
+interface names {
+  record failed { code: u32 }
+
+  lists: func(b1: list<string>, i2: list<u32>) -> u32;
+  cases: func(x1: option<string>, x2: result<string, u32>) -> u32;
+  tuples: func(x1: tuple<string, list<u8>>) -> result<failed, string>;
+}
+
+interface functions {
+  failed: func() -> result<u32, string>;
+}
+
+// The names of the parameters that every exported function has already.
+interface contexts {
+  sync: func(state: u32, cx: string) -> u32;
+  suspending: async func(cx: string, state: u32) -> u32;
+}
+
+interface apples { record thing { weight: u32 } }
+interface pears { record thing { name: string } }
+
+// Error types that would like to have the same name.
+interface errors {
+  use apples.{thing as apple};
+  use pears.{thing as pear};
+  eat: func() -> result<u32, list<apple>>;
+  cook: func() -> result<u32, list<pear>>;
+}
+
+// Different types for WIT, but not for Blood.
+interface singles {
+  plain: func(items: stream<u32>) -> stream<tuple<u32>>;
+  nested: func(items: stream<list<tuple<string>>>) -> stream<list<string>>;
+  later: func(item: future<tuple<u32>>) -> future<u32>;
+}
+
+world blood-names {
+  import names;
+  import functions;
+  import contexts;
+  import errors;
+  import singles;
+  export names;
+  export functions;
+  export contexts;
+  export errors;
+  export singles;
+}

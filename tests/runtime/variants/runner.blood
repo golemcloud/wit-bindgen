@@ -1,0 +1,56 @@
+namespace user;
+
+pub struct State {}
+pub fn State.init() -> State { State {} }
+
+fn casts(first: bool) -> str needs { golem.Api } {
+    let (a, b, c, d, e, f) = if first {
+        r#test.variants.to_test.variant_casts((.A(-1), .A(2), .A(-3), .A(-4), .A(5), .A(6.5)))
+    } else {
+        r#test.variants.to_test.variant_casts((.B(-1), .B(2.5), .B(-3.5), .B(4.5), .B(-5.5), .B(6.25)))
+    }
+    let a = match a { .A(x) => "a${x}", .B(x) => "b${x}" }
+    let b = match b { .A(x) => "a${x}", .B(x) => "b${x}" }
+    let c = match c { .A(x) => "a${x}", .B(x) => "b${x}" }
+    let d = match d { .A(x) => "a${x}", .B(x) => "b${x}" }
+    let e = match e { .A(x) => "a${x}", .B(x) => "b${x}" }
+    let f = match f { .A(x) => "a${x}", .B(x) => "b${x}" }
+    "${a} ${b} ${c} ${d} ${e} ${f}"
+}
+fn zeros(first: bool) -> str needs { golem.Api } {
+    let (a, b, c, d) = if first {
+        r#test.variants.to_test.variant_zeros((.A(-1), .A(-2), .A(3.5), .A(4.5)))
+    } else {
+        r#test.variants.to_test.variant_zeros((.B, .B, .B, .B))
+    }
+    let a = match a { .A(x) => "a${x}", .B => "b" }
+    let b = match b { .A(x) => "a${x}", .B => "b" }
+    let c = match c { .A(x) => "a${x}", .B => "b" }
+    let d = match d { .A(x) => "a${x}", .B => "b" }
+    "${a} ${b} ${c} ${d}"
+}
+fn result(a: Result<u32, f32>) -> str needs { golem.Api } {
+    try { "ok ${r#test.variants.to_test.roundtrip_result(a)?}" } catch {
+        r#test.variants.to_test.U8Failed { value } => "err ${value}"
+    }
+}
+
+pub fn run(mut state: user.State) needs { golem.Api } {
+    assert r#test.variants.to_test.roundtrip_option(.Some(1.0)) is .Some(1)
+    assert r#test.variants.to_test.roundtrip_option(.None) is .None
+    assert result(.Ok(4)) == "ok 4.0"
+    assert result(.Err(5.3)) == "err 5"
+    assert r#test.variants.to_test.roundtrip_enum(.A) is .A
+    assert r#test.variants.to_test.roundtrip_enum(.B) is .B
+    assert !r#test.variants.to_test.invert_bool(true)
+    assert r#test.variants.to_test.invert_bool(false)
+    assert casts(true) == "a-1 a2 a-3 a-4 a5 a6.5"
+    assert casts(false) == "b-1 b2.5 b-3.5 b4.5 b-5.5 b6.25"
+    assert zeros(true) == "a-1 a-2 a3.5 a4.5"
+    assert zeros(false) == "b b b b"
+    r#test.variants.to_test.variant_typedefs(.None, false, .Err(()))
+    let (a, b, c) = r#test.variants.to_test.variant_enums(true, .Ok(()), .A)
+    assert a
+    assert b is .Ok(_)
+    assert c is .A
+}

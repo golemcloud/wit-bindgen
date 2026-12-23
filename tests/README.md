@@ -19,6 +19,7 @@ language compilers that you wish to run test against.
   - C - [Clang](https://clang.llvm.org/) (You can also use the one shipped with WASI SDK)
   - C# - [Dotnet 9](https://dotnet.microsoft.com/en-us/download/dotnet/9.0)
   - [MoonBit](https://www.moonbitlang.com/download/)
+  - [Blood](https://blood-lang.org), and `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen) (set `WASM_OPT` if it is not on `PATH`)
 
 ## Test structure
 There are two suites of tests: [codegen](#testing-wit-bindgen---codegen) and [runtime](#testing-wit-bindgen---runtime).  To run all possible tests, across all supported languages, ensure the dependencies above are installed then run:
