@@ -866,6 +866,7 @@ impl WorldGenerator for Go {
     fn preprocess(&mut self, resolve: &Resolve, world: WorldId) -> Result<()> {
         let mut unmatched = self.opts.cancellable_imports.iter().cloned().collect();
         let mut root_functions = Vec::new();
+        let mut root_types = Vec::new();
         for (key, item) in &resolve.worlds[world].imports {
             match item {
                 WorldItem::Interface { id, .. } => self.check_cancellable_imports(
@@ -875,13 +876,26 @@ impl WorldGenerator for Go {
                         .functions
                         .values()
                         .collect::<Vec<_>>(),
+                    &resolve.interfaces[*id]
+                        .types
+                        .keys()
+                        .map(|name| name.as_str())
+                        .collect::<Vec<_>>(),
                     &mut unmatched,
                 )?,
                 WorldItem::Function(func) => root_functions.push(func),
-                WorldItem::Type { .. } => {}
+                WorldItem::Type { id, .. } => {
+                    root_types.push(resolve.types[*id].name.as_deref().unwrap())
+                }
             }
         }
-        self.check_cancellable_imports(resolve, None, &root_functions, &mut unmatched)?;
+        self.check_cancellable_imports(
+            resolve,
+            None,
+            &root_functions,
+            &root_types,
+            &mut unmatched,
+        )?;
         if let Some(name) = unmatched.first() {
             anyhow::bail!("cancellable import {name} matches no import of the world");
         }
@@ -1180,6 +1194,7 @@ impl Go {
         resolve: &Resolve,
         interface: Option<&WorldKey>,
         functions: &[&Function],
+        types: &[&str],
         unmatched: &mut BTreeSet<String>,
     ) -> Result<()> {
         let module = interface
@@ -1188,6 +1203,7 @@ impl Go {
         let mut names = functions
             .iter()
             .map(|func| func_declaration(resolve, func).0)
+            .chain(types.iter().map(|name| name.to_upper_camel_case()))
             .collect::<BTreeSet<_>>();
         for func in functions {
             if unmatched.remove(&format!("{module}#{}", func.name)) {
@@ -1199,7 +1215,7 @@ impl Go {
                 let name = format!("{}WithContext", func_declaration(resolve, func).0);
                 anyhow::ensure!(
                     names.insert(name.clone()),
-                    "cancellable import {module}#{} generates {name}, which conflicts with another Go callable; rename the conflicting WIT function",
+                    "cancellable import {module}#{} generates {name}, which conflicts with another Go declaration; rename the conflicting WIT item",
                     func.name
                 );
             }
@@ -4051,6 +4067,46 @@ mod tests {
                 error.to_string(),
                 format!("cancellable import {name} must be async")
             );
+        }
+    }
+
+    #[test]
+    fn cancellable_import_must_not_conflict_with_another_declaration() {
+        for conflict in [
+            "fetch-with-context: func();",
+            "record fetch-with-context { a: u32 }",
+            "type fetch-with-context = u32;",
+            "resource fetch-with-context;",
+        ] {
+            for (name, wit) in [
+                (
+                    "test:cancel/api#fetch",
+                    format!(
+                        "package test:cancel;
+                        interface api {{ fetch: async func(); {conflict} }}
+                        world runner {{ import api; }}"
+                    ),
+                ),
+                (
+                    "$root#fetch",
+                    format!(
+                        "package test:cancel;
+                        world runner {{ import fetch: async func(); {} }}",
+                        conflict.replace("fetch-with-context:", "import fetch-with-context:")
+                    ),
+                ),
+            ] {
+                let error = try_generate(&wit, &[name])
+                    .err()
+                    .unwrap_or_else(|| panic!("`{name}` was accepted with `{conflict}`"));
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "cancellable import {name} generates FetchWithContext, which conflicts \
+                         with another Go declaration; rename the conflicting WIT item"
+                    )
+                );
+            }
         }
     }
 }
