@@ -1257,9 +1257,11 @@ impl Go {
                 .insert(&escape_go_keyword(param.name.to_lower_camel_case()))
                 .unwrap();
         }
+        // These names would shadow identifiers that the generated body uses.
         for param in &mut import_func.params {
-            if param.name.to_lower_camel_case() == "runtime" {
-                param.name = names.tmp("runtimeArg");
+            let name = param.name.to_lower_camel_case();
+            if matches!(name.as_str(), "append" | "nil" | "runtime") {
+                param.name = names.tmp(&format!("{name}Arg"));
             }
         }
         let func = &import_func;
@@ -4108,5 +4110,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn import_parameters_do_not_shadow_identifiers_of_the_body() {
+        let code = generate_api(
+            "
+                package test:cancel;
+                interface api {
+                    resource thing;
+                    fetch: async func(
+                        nil: own<thing>,
+                        append: own<thing>,
+                        runtime: u32,
+                        nil-arg: u32,
+                    ) -> list<string>;
+                }
+                world runner { import api; }
+            ",
+            &["test:cancel/api#fetch"],
+        );
+        let parameters = "nilArg0 *Thing, appendArg *Thing, runtimeArg uint32, nilArg uint32)";
+        assert!(code.contains(&format!("func Fetch({parameters}")), "{code}");
+        assert!(
+            code.contains(&format!(
+                "func FetchWithContext(callContext context.Context, {parameters}"
+            )),
+            "{code}"
+        );
+        assert!(code.contains("resource := nilArg0\n"), "{code}");
     }
 }
