@@ -30,6 +30,21 @@ per-function block limit. Lower helpers share the caller's pinner and preserve
 handle restoration for stream and future writes. This option does not change
 the exported binding signatures.
 
+Use `--cancellable-imports <module>#<function>` to also generate a
+`<Function>WithContext` function for an async import. Repeat the option for each
+import, and use the module `$root` for a function which the world imports
+directly. The function takes a `context.Context` and returns an additional
+`error`. When the context ends first, it cancels the call. If the call never
+started, the arguments keep their handles and the caller still owns them. If the
+call returned during the cancellation, the function drops the handles in the
+result.
+
+The output of this option does not compile with
+`go.bytecodealliance.org/pkg` v0.2.3, which the generated `go.mod` requires,
+because that version has no `SubtaskWaitContext`. Use a `replace` directive to
+select a version of the [golemcloud/go-pkg](https://github.com/golemcloud/go-pkg)
+fork which has it.
+
 This command will generate a variable number of files, depending on the WIT
 world provided:
 
